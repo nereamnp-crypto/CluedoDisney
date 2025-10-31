@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Cluedo simultáneo — Multijugador (Firebase)</title>
+<meta name="theme-color" content="#141626"/>
+<style>
+  :root{--bg:#0b0c11;--panel:#141626;--card:#171a2b;--ink:#e9eaf3;--muted:#9aa0b4;--accent:#ffc64d;--ok:#3ed081;--warn:#ff6b81}
+  *{box-sizing:border-box} html,body{height:100%}
+  body{margin:0;padding:16px;font-family:ui-sans-serif,system-ui,Segoe UI,Roboto,Arial,sans-serif;color:var(--ink);
+    background:radial-gradient(1200px 800px at -10% -20%,#20233c 0,transparent 60%),radial-gradient(900px 700px at 120% 10%,#181a30 0,transparent 60%),var(--bg)}
+  .wrap{max-width:980px;margin:0 auto}
+  header{text-align:center;margin:0 0 12px}
+  h1{margin:.2rem 0;font-size:clamp(22px,3.4vw,34px)}
+  .subtitle{margin:0;color:var(--muted);font-size:14px}
+  .card{background:linear-gradient(180deg,rgba(255,255,255,.04),transparent 60%),var(--card);border:1px solid rgba(255,255,255,.08);
+    border-radius:16px;padding:14px;margin-bottom:12px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  input,select,textarea{background:#1a1d33;color:var(--ink);border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:9px 12px;font-size:14px}
+  input[type="number"]{width:90px} textarea{width:100%;min-height:64px}
+  button{cursor:pointer;border:1px solid rgba(255,255,255,.16);background:#1c1f34;color:var(--ink);padding:9px 12px;border-radius:10px;font-size:14px}
+  .primary{border-color:var(--accent);background:linear-gradient(180deg,rgba(255,198,77,.25),rgba(255,198,77,.08))}
+  .ok{border-color:rgba(62,208,129,.5);background:linear-gradient(180deg,rgba(62,208,129,.18),rgba(62,208,129,.08))}
+  .warn{border-color:rgba(255,107,129,.5);background:linear-gradient(180deg,rgba(255,107,129,.18),rgba(255,107,129,.08))}
+  .muted{color:var(--muted);font-size:12px}
+  .pill{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid rgba(255,255,255,.16);color:var(--muted)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .list{white-space:pre-wrap;line-height:1.55}
+  .chat{max-height:220px;overflow:auto;background:#111426;border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:8px}
+  .msg{margin:0 0 8px}
+  .right{margin-left:auto}
+</style>
+</head>
+<body>
+<div class="wrap" role="application" aria-label="Cluedo simultáneo multijugador">
+  <header>
+    <h1>Cluedo simultáneo</h1>
+    <p class="subtitle">Crea la partida (anfitriona) o únete con PIN. Todo sincronizado en tiempo real.</p>
+  </header>
+
+  <!-- Lobby -->
+  <section class="card" aria-label="Conexión">
+    <div class="row">
+      <input id="name" placeholder="Tu nombre" aria-label="Nombre"/>
+      <button id="btnHost" class="primary" aria-label="Crear partida">Crear partida</button>
+      <input id="pin" placeholder="PIN" style="width:120px" aria-label="PIN de partida"/>
+      <button id="btnJoin" class="ok" aria-label="Unirse">Unirse</button>
+      <span class="muted right"><span id="status">Desconectado</span> · <span id="net">🟡</span></span>
+    </div>
+    <div class="row muted">
+      <span>PIN:</span><strong id="pinOut">—</strong>
+      <span class="right">Enlace: <a id="inviteLink" href="#" style="color:#ffd87a">—</a></span>
+    </div>
+  </section>
+
+  <!-- Config (solo anfitriona) -->
+  <section class="card" id="cfg" style="display:none" aria-label="Configuración del caso">
+    <div class="row">
+      <label class="pill" for="preset">Plantilla</label>
+      <select id="preset" aria-label="Plantilla">
+        <option value="clasico" selected>Clásico</option>
+        <option value="disney">Disney</option>
+        <option value="personal">Personalizado</option>
+      </select>
+      <label class="pill" for="rounds">Rondas</label><input id="rounds" type="number" min="3" max="15" value="8"/>
+      <label class="pill" for="rtime">Tiempo/ronda</label>
+      <select id="rtime"><option>45</option><option selected>60</option><option>90</option></select>
+      <label class="pill" for="accFrom">Acusar desde</label><input id="accFrom" type="number" min="1" max="15" value="4"/>
+      <button id="createCase" class="primary">Crear caso</button>
+    </div>
+    <div class="two" style="margin-top:8px">
+      <div><label for="suspects">Personas (coma)</label><textarea id="suspects"></textarea></div>
+      <div><label for="weapons">Objetos (coma)</label><textarea id="weapons"></textarea></div>
+    </div>
+    <div><label for="rooms">Lugares (coma)</label><textarea id="rooms"></textarea></div>
+  </section>
+
+  <!-- Juego -->
+  <section class="card" id="game" style="display:none" aria-label="Tablero de juego">
+    <div class="row" aria-live="polite">
+      <span class="pill">Sala</span><strong id="gPin">—</strong>
+      <span class="pill">Ronda</span><strong id="gRound">0</strong>
+      <span class="pill">Tiempo</span><strong id="gTimer">—</strong>
+      <span class="pill">Jugadoras</span><span id="players" class="muted">—</span>
+    </div>
+
+    <!-- Panel anfitriona -->
+    <div id="hostPanel" style="display:none;margin-top:8px" aria-label="Controles de anfitriona">
+      <div class="row">
+        <button id="startRound" class="primary">Anunciar ronda</button>
+        <button id="addHint" class="ok">Añadir pista</button>
+        <button id="openAcc" class="warn">Abrir acusaciones</button>
+        <button id="reveal" class="warn">Revelar solución</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <input id="hintText" class="right" placeholder="Pista pública (p. ej.: No fue Ariel / No se usó la Lámpara / No ocurrió en Agrabah)"/>
+      </div>
+    </div>
+
+    <!-- Pistas y acusaciones -->
+    <div class="two" style="margin-top:10px">
+      <div>
+        <h3 style="margin:0 0 6px">Pistas públicas</h3>
+        <div id="hints" class="list muted">Sin pistas todavía.</div>
+      </div>
+      <div>
+        <h3 style="margin:0 0 6px">Acusaciones simultáneas</h3>
+        <div class="row">
+          <select id="aS" aria-label="Elegir persona"></select>
+          <select id="aW" aria-label="Elegir objeto"></select>
+          <select id="aR" aria-label="Elegir lugar"></select>
+          <button id="sendAcc" class="primary" aria-label="Enviar acusación">Acusar</button>
+        </div>
+        <div class="chat" id="accLog" style="margin-top:8px" aria-live="polite" aria-label="Registro de acusaciones"></div>
+      </div>
+    </div>
+
+    <!-- Chat breve -->
+    <div class="card" style="margin-top:10px" aria-label="Mensajería breve">
+      <div class="row">
+        <input id="chatInput" class="right" placeholder="Mensaje breve al grupo (opcional)"/>
+        <button id="sendChat">Enviar</button>
+      </div>
+      <div id="chatBox" class="chat" style="margin-top:8px" aria-live="polite"></div>
+    </div>
+  </section>
+</div>
+
+<!-- SDKs compat desde CDN (no necesita npm) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+
+<script>
+/*** CONFIG DE SU PROYECTO — us-central1 ***/
+const firebaseConfig = {
+  apiKey: "AIzaSyAbAhsHCsD7zXHjK2Gtpf5elJJdh1ia1tM",
+  authDomain: "cluedoo-c4982.firebaseapp.com",
+  databaseURL: "https://cluedoo-c4982-default-rtdb.firebaseio.com",
+  projectId: "cluedoo-c4982",
+  storageBucket: "cluedoo-c4982.appspot.com",
+  messagingSenderId: "871268994591",
+  appId: "1:871268994591:web:3c545a2b0925ca55124f2a"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+/* ===== Utilidades ===== */
+const $ = s=>document.querySelector(s);
+const byId = id=>document.getElementById(id);
+const uid = ()=>Math.random().toString(36).slice(2,10);
+const now = ()=>new Date().toLocaleTimeString();
+
+/* Hash SHA-256 (sin guardar solución en claro) */
+async function sha256Hex(text){
+  const enc = new TextEncoder().encode(text);
+  const buf = await crypto.subtle.digest('SHA-256', enc);
+  return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+function canon(s,w,r){ return [s,w,r].map(x=>x.trim().toLowerCase()).join(' | '); }
+
+/* Presets */
+const PRESETS = {
+  clasico:{
+    suspects:"La Duquesa, El Mayordomo, La Botánica, El Pianista, La Marquesa, El Chef",
+    weapons:"Candelabro, Daga, Llave inglesa, Veneno, Cuerda, Tubería",
+    rooms:"Biblioteca, Invernadero, Salón, Estudio, Comedor, Bodega"
+  },
+  disney:{
+    suspects:"Ariel, Aladdín, Jasmine, Simba, Mulan, Elsa, Tiana, Rapunzel, Mérida, Moana, Bella, Hércules",
+    weapons:"Rosa encantada, Lámpara mágica, Tridente, Zapato de cristal, Arpón de Maui, Manzana roja, Espada de Mulan",
+    rooms:"Agrabah, Arendelle, Atlántica, Castillo de Bestia, Bosque Encantado, Nueva Orleans, Motunui"
+  },
+  personal:{suspects:"",weapons:"",rooms:""}
+};
+
+/* UI refs */
+const statusEl = byId('status'), netEl = byId('net'), pinOut = byId('pinOut'), inviteLink = byId('inviteLink');
+const nameEl = byId('name'), pinEl = byId('pin'), btnHost = byId('btnHost'), btnJoin = byId('btnJoin');
+const cfg = byId('cfg'), game = byId('game'), hostPanel = byId('hostPanel');
+const gPin = byId('gPin'), gRound = byId('gRound'), gTimer = byId('gTimer'), playersEl = byId('players');
+const hintsEl = byId('hints'), hintText = byId('hintText');
+const presetSel = byId('preset'), suspectsTA = byId('suspects'), weaponsTA = byId('weapons'), roomsTA = byId('rooms');
+const roundsEl = byId('rounds'), rtimeEl = byId('rtime'), accFromEl = byId('accFrom');
+const startRoundBtn = byId('startRound'), addHintBtn = byId('addHint'), openAccBtn = byId('openAcc'), revealBtn = byId('reveal');
+const aS = byId('aS'), aW = byId('aW'), aR = byId('aR'), sendAccBtn = byId('sendAcc');
+const accLog = byId('accLog'), chatBox = byId('chatBox');
+const chatInput = byId('chatInput'), sendChatBtn = byId('sendChat');
+
+/* Estado local */
+let ME = { uid:null, name:null, host:false, pin:null };
+let TIMER = null;
+
+/* Autenticación anónima + presencia */
+firebase.auth().signInAnonymously().catch(console.error);
+firebase.auth().onAuthStateChanged(u=>{
+  statusEl.textContent = u ? "Autenticado (anónimo)" : "Desconectado";
+});
+window.addEventListener('online', ()=> netEl.textContent = '🟢');
+window.addEventListener('offline', ()=> netEl.textContent = '🔴');
+
+/* Presets */
+function applyPreset(){
+  const p = PRESETS[presetSel.value];
+  suspectsTA.value = p.suspects; weaponsTA.value = p.weapons; roomsTA.value = p.rooms;
+}
+presetSel.addEventListener('change', applyPreset); applyPreset();
+
+/* Helpers */
+function parseCSV(t){ return t.split(',').map(s=>s.trim()).filter(Boolean); }
+function fillSelect(sel, arr){ sel.innerHTML=''; (arr||[]).forEach(x=>{const o=document.createElement('option');o.value=x;o.textContent=x; sel.appendChild(o);}); }
+function startLocalTimer(sec){
+  clearInterval(TIMER);
+  let t=sec; gTimer.textContent = t+'s';
+  TIMER = setInterval(()=>{ t--; gTimer.textContent = (t>=0? t+'s' : '⏰'); if(t<0){ clearInterval(TIMER); } },1000);
+}
+
+/* Crear sala (host) */
+btnHost.onclick = async ()=>{
+  const name = nameEl.value.trim(); if(!name) return alert("Escribe tu nombre.");
+  const pin = Math.random().toString(36).slice(2,8).toUpperCase();
+  const roomRef = db.ref('rooms/'+pin);
+  const myUid = uid();
+  await roomRef.set({
+    created: Date.now(),
+    hostUid: myUid,
+    round: 0, roundTime: 60, accFrom: 4, accOpen: false,
+    lists:{suspects:[],weapons:[],rooms:[]},
+    solutionHash: "", revealed: false, revealText: null,
+    hints:[], accs:[], chat:[], players:{}
+  });
+  await roomRef.child('players/'+myUid).onDisconnect().remove();
+  await roomRef.child('players/'+myUid).set({name, host:true, ts:Date.now()});
+  ME = {uid:myUid, name, host:true, pin};
+  enterRoom(pin);
+};
+
+/* Unirse */
+btnJoin.onclick = async ()=>{
+  const name = nameEl.value.trim(); if(!name) return alert("Escribe tu nombre.");
+  const pin = (pinEl.value.trim() || new URLSearchParams(location.search).get('pin') || '').toUpperCase();
+  if(!pin) return alert("Introduce el PIN.");
+  const snap = await db.ref('rooms/'+pin).get();
+  if(!snap.exists()) return alert("PIN no válido.");
+  const myUid = uid();
+  const roomRef = db.ref('rooms/'+pin);
+  await roomRef.child('players/'+myUid).onDisconnect().remove();
+  await roomRef.child('players/'+myUid).set({name, host:false, ts:Date.now()});
+  ME = {uid:myUid, name, host:false, pin};
+  enterRoom(pin);
+};
+
+/* Acceso directo por enlace */
+window.addEventListener('DOMContentLoaded', ()=>{
+  const qp = new URLSearchParams(location.search);
+  const p = qp.get('pin');
+  if(p){ pinEl.value = p.toUpperCase(); }
+});
+
+/* Entrar y suscribirse */
+function enterRoom(pin){
+  pinOut.textContent = pin; gPin.textContent = pin;
+  inviteLink.textContent = location.origin + location.pathname + '?pin=' + pin;
+  inviteLink.href = inviteLink.textContent;
+  cfg.style.display = ME.host ? 'block' : 'none';
+  game.style.display = 'block';
+  hostPanel.style.display = ME.host ? 'block' : 'none';
+  subscribe(pin); afterEnter();
+}
+
+function subscribe(pin){
+  const room = db.ref('rooms/'+pin);
+
+  room.child('players').on('value', s=>{
+    const val = s.val()||{};
+    playersEl.textContent = Object.values(val).map(p=>p.name+(p.host?" (Anfitriona)":"")).join(', ')||'—';
+  });
+
+  room.child('round').on('value', s=>{ gRound.textContent = s.val()||0; });
+  room.child('roundTime').on('value', s=>{ const rt=s.val()||60; gTimer.textContent = rt+'s'; });
+  room.child('accOpen').on('value', s=>{
+    const open = !!s.val();
+    sendAccBtn.disabled = !open;
+    sendAccBtn.title = open ? "" : "Aún no están abiertas las acusaciones.";
+  });
+  room.child('lists').on('value', s=>{
+    const L = s.val()||{suspects:[],weapons:[],rooms:[]};
+    fillSelect(aS, L.suspects); fillSelect(aW, L.weapons); fillSelect(aR, L.rooms);
+  });
+
+  room.child('hints').on('value', s=>{
+    const arr = s.val()||[];
+    hintsEl.innerHTML = arr.length? arr.map(h=>'• '+h).join('\n') : 'Sin pistas todavía.';
+  });
+
+  room.child('accs').on('value', s=>{
+    const arr = s.val()||[];
+    accLog.innerHTML = '';
+    arr.forEach(a=>{
+      const p=document.createElement('p'); p.className='msg';
+      p.textContent = `[${a.time}] ${a.from}: ${a.s} + ${a.w} + ${a.r} → ${a.verdict||'pendiente'}`;
+      accLog.appendChild(p);
+    });
+    accLog.scrollTop = accLog.scrollHeight;
+  });
+
+  room.child('chat').on('value', s=>{
+    const arr = s.val()||[];
+    chatBox.innerHTML = '';
+    arr.forEach(m=>{
+      const p=document.createElement('p'); p.className='msg'; p.textContent = `[${m.time}] ${m.from}: ${m.text}`;
+      chatBox.appendChild(p);
+    });
+    chatBox.scrollTop = chatBox.scrollHeight;
+  });
+
+  room.child('revealed').on('value', async s=>{
+    const ok = !!s.val();
+    if(ok){
+      const sol = (await room.child('revealText').get()).val();
+      if(sol){ alert('Solución: ' + sol); }
+    }
+  });
+}
+
+/* Crear caso (host). Guarda solo el hash de la solución. */
+byId('createCase').onclick = async ()=>{
+  if(!ME.host) return;
+  const S = parseCSV(suspectsTA.value), W = parseCSV(weaponsTA.value), R = parseCSV(roomsTA.value);
+  if(S.length<3||W.length<3||R.length<3) return alert("Mínimo 3 por lista.");
+  const s = S[Math.floor(Math.random()*S.length)];
+  const w = W[Math.floor(Math.random()*W.length)];
+  const r = R[Math.floor(Math.random()*R.length)];
+  const hash = await sha256Hex(canon(s,w,r));
+  await db.ref('rooms/'+ME.pin).update({
+    round:0, roundTime: parseInt(rtimeEl.value,10), accFrom: parseInt(accFromEl.value,10),
+    accOpen:false,
+    lists:{suspects:S,weapons:W,rooms:R},
+    solutionHash: hash, revealed: false, revealText: null,
+    hints:[], accs:[]
+  });
+  alert("Caso creado. Comparte el PIN o el enlace.");
+};
+
+/* Controles anfitriona */
+startRoundBtn.onclick = async ()=>{
+  if(!ME.host) return;
+  const room = db.ref('rooms/'+ME.pin);
+  const cur = (await room.child('round').get()).val()||0;
+  const next = cur+1;
+  const allowAcc = next >= (await room.child('accFrom').get()).val();
+  await room.update({ round: next, accOpen: allowAcc });
+  startLocalTimer(parseInt((await room.child('roundTime').get()).val()||60,10));
+  pushChat("Sistema", `🔔 Ronda ${next} iniciada.`);
+};
+addHintBtn.onclick = async ()=>{
+  if(!ME.host) return;
+  const t = hintText.value.trim(); if(!t) return;
+  const ref = db.ref('rooms/'+ME.pin+'/hints'); const cur = (await ref.get()).val()||[];
+  cur.push(t); await ref.set(cur); hintText.value='';
+};
+openAccBtn.onclick = async ()=>{
+  if(!ME.host) return;
+  await db.ref('rooms/'+ME.pin).update({ accOpen:true });
+  pushChat("Sistema","⚖️ Acusaciones abiertas. Enviad vuestra acusación a la vez.");
+};
+revealBtn.onclick = async ()=>{
+  if(!ME.host) return;
+  const txt = prompt("Escribe la solución para revelar (Persona + Objeto + Lugar)", "");
+  if(!txt) return;
+  await db.ref('rooms/'+ME.pin).update({ revealed:true, revealText: txt });
+  pushChat("Sistema","🎉 Solución revelada.");
+};
+
+/* Enviar acusación (todas) — verificación por hash */
+sendAccBtn.onclick = async ()=>{
+  if(!ME.pin) return;
+  const room = db.ref('rooms/'+ME.pin);
+  const accOpen = (await room.child('accOpen').get()).val();
+  if(!accOpen) return alert("Aún no están abiertas las acusaciones.");
+  const s = aS.value, w = aW.value, r = aR.value; if(!s||!w||!r) return;
+  const targetHash = (await room.child('solutionHash').get()).val();
+  const mineHash = await sha256Hex(canon(s,w,r));
+  const correct = (mineHash === targetHash);
+
+  const entry = {from:ME.name, s, w, r, time: now(), verdict: correct ? "✅ CORRECTA" : "❌ Incorrecta"};
+  const accsRef = room.child('accs'); const cur = (await accsRef.get()).val()||[];
+  cur.push(entry); await accsRef.set(cur);
+  if(correct){ pushChat("Sistema", `🏆 ${ME.name} ha resuelto el caso.`); }
+};
+
+/* Chat breve */
+sendChatBtn.onclick = ()=>{ const t = chatInput.value.trim(); if(!t||!ME.pin) return; pushChat(ME.name,t); chatInput.value=''; };
+async function pushChat(from,text){
+  const ref = db.ref('rooms/'+ME.pin+'/chat');
+  const cur = (await ref.get()).val()||[]; cur.push({from,text,time:now()}); await ref.set(cur);
+}
+
+/* Presencia (borrado al salir) */
+function afterEnter(){
+  const meRef = db.ref('rooms/'+ME.pin+'/players/'+ME.uid);
+  db.ref('.info/connected').on('value', snap=>{
+    if(snap.val() === true){ meRef.onDisconnect().remove(); }
+  });
+}
+</script>
+</body>
+</html>
